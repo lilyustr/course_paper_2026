@@ -23,7 +23,7 @@ export default function StationMap({
       />
       {stations.map((station) => {
         const prediction = predictions[station.start_station_id]
-        const color = riskColor(prediction?.operational_risk)
+        const color = riskColor(prediction?.risk_status)
         const selected = station.start_station_id === selectedStationId
 
         return (
@@ -47,7 +47,7 @@ export default function StationMap({
                 <div>{station.start_station_id}</div>
                 {prediction ? (
                   <div>
-                    {prediction.predicted_trip_count} trips · {prediction.operational_risk}
+                    {prediction.predicted_trip_count} trips · {prediction.risk_status}
                   </div>
                 ) : (
                   <div>Click to forecast</div>

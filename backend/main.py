@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Optional
 
@@ -61,10 +62,10 @@ class PredictResponse(BaseModel):
     start_lng: float
     target_time: str
     forecast_hour: str
-    lag_1h: int
+    lag_1h: float
+    lag_source: str
     predicted_trip_count: float
     risk_status: str
-    operational_risk: str
     rebalancing_suggestion: str
 
 
@@ -91,8 +92,11 @@ def load_artifacts() -> tuple[object, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         .reset_index(drop=True)
     )
 
+    hours = sorted(hourly["hour"].unique())
+    cutoff = hours[int(len(hours) * 0.8)]
+    training = hourly[hourly["hour"] < cutoff]
     quantiles = (
-        hourly.groupby("start_station_id")["trip_count"]
+        training.groupby("start_station_id")["trip_count"]
         .quantile([0.25, 0.75])
         .unstack()
         .rename(columns={0.25: "q25", 0.75: "q75"})
@@ -130,9 +134,10 @@ app.add_middleware(
 def parse_target_time(value: Optional[str]) -> datetime:
     """Parse an optional ISO timestamp; default to the current local time."""
     if value is None or value.strip() == "":
-        return datetime.now()
+        return datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt.astimezone(ZoneInfo("America/New_York")).replace(tzinfo=None) if dt.tzinfo else dt
     except ValueError as exc:
         raise HTTPException(
             status_code=400,
@@ -148,57 +153,38 @@ def get_station_row(station_id: str) -> pd.Series:
     return match.iloc[0]
 
 
-def get_lag_1h(station_id: str, forecast_hour: pd.Timestamp) -> int:
-    """
-    Trip count at this station one hour before the forecast hour.
-
-    If that exact hour is missing (common when querying 'now' after the
-    dataset window), fall back to the most recent observed hour before
-    the forecast, otherwise 0.
-    """
+def get_lag_1h(station_id: str, forecast_hour: pd.Timestamp) -> tuple[float, str]:
+    """Use exact previous-hour demand or a historical weekday/hour mean."""
     assert hourly_df is not None
     previous_hour = forecast_hour - pd.Timedelta(hours=1)
-    station_history = hourly_df[hourly_df["start_station_id"] == str(station_id)]
-
-    exact = station_history[station_history["hour"] == previous_hour]
+    history = hourly_df[hourly_df["start_station_id"] == station_id]
+    exact = history[history["hour"] == previous_hour]
     if not exact.empty:
-        return int(exact.iloc[0]["trip_count"])
-
-    earlier = station_history[station_history["hour"] < forecast_hour].sort_values("hour")
+        return float(exact.iloc[0]["trip_count"]), "observed"
+    # Never use observations from the forecast hour or later.
+    earlier = history[history["hour"] < forecast_hour]
+    matching = earlier[(earlier["day_of_week"] == previous_hour.dayofweek) &
+                       (earlier["hour_of_day"] == previous_hour.hour)]
+    if not matching.empty:
+        return float(matching["trip_count"].mean()), "historical_mean"
+    matching = earlier[earlier["hour_of_day"] == previous_hour.hour]
+    if not matching.empty:
+        return float(matching["trip_count"].mean()), "historical_hour_mean"
     if not earlier.empty:
-        return int(earlier.iloc[-1]["trip_count"])
-    return 0
+        return float(earlier["trip_count"].mean()), "historical_station_mean"
+    raise HTTPException(status_code=400, detail="No historical lag available for this forecast hour.")
 
 
-def classify_risk(station_id: str, predicted: float) -> tuple[str, str, str]:
-    """
-    Map predicted outbound demand to risk and a rebalancing action.
-
-    High start-trip demand empties docks of bikes (shortage).
-    Low demand leaves bikes unused and can fill docks (overflow).
-    """
+def classify_risk(station_id: str, predicted: float) -> tuple[str, str]:
+    """Classify demand, not actual inventory or dock availability."""
     assert station_quantiles is not None
-    qrow = station_quantiles[station_quantiles["start_station_id"] == str(station_id)]
-    q25 = float(qrow.iloc[0]["q25"]) if not qrow.empty else 1.0
-    q75 = float(qrow.iloc[0]["q75"]) if not qrow.empty else 4.0
-
-    if predicted >= q75:
-        return (
-            "HIGH_DEMAND",
-            "SHORTAGE_RISK",
-            "High outbound demand expected. Deliver additional bikes to this station to avoid empty docks.",
-        )
-    if predicted <= q25:
-        return (
-            "LOW_DEMAND",
-            "OVERFLOW_RISK",
-            "Low outbound demand expected. Remove surplus bikes from this station to free docks for incoming trips.",
-        )
-    return (
-        "NORMAL",
-        "NONE",
-        "Demand is within the typical range. No rebalancing is required this hour.",
-    )
+    qrow = station_quantiles[station_quantiles["start_station_id"] == station_id].iloc[0]
+    q25, q75 = float(qrow["q25"]), float(qrow["q75"])
+    if predicted >= 1.0 and predicted > q75:
+        return "HIGH_DEMAND", "High outbound demand expected. Check bike availability and consider delivering bikes if needed."
+    if predicted < q25 or (predicted == q25 and q25 < q75):
+        return "LOW_DEMAND", "Low outbound demand expected. Check inventory before considering moving surplus bikes."
+    return "NORMAL", "No high or low demand alert. Continue monitoring station inventory."
 
 
 @app.get("/")
@@ -225,7 +211,7 @@ def predict_demand(payload: PredictRequest) -> PredictResponse:
     hour_of_day = int(forecast_hour.hour)
     day_of_week = int(forecast_hour.dayofweek)
     is_weekend = int(day_of_week >= 5)
-    lag_1h = get_lag_1h(str(station["start_station_id"]), forecast_hour)
+    lag_1h, lag_source = get_lag_1h(str(station["start_station_id"]), forecast_hour)
 
     features = pd.DataFrame(
         [
@@ -242,7 +228,7 @@ def predict_demand(payload: PredictRequest) -> PredictResponse:
     )
 
     predicted = float(max(0.0, model.predict(features)[0]))
-    risk_status, operational_risk, suggestion = classify_risk(
+    risk_status, suggestion = classify_risk(
         str(station["start_station_id"]), predicted
     )
 
@@ -256,6 +242,28 @@ def predict_demand(payload: PredictRequest) -> PredictResponse:
         lag_1h=lag_1h,
         predicted_trip_count=round(predicted, 2),
         risk_status=risk_status,
-        operational_risk=operational_risk,
+        lag_source=lag_source,
         rebalancing_suggestion=suggestion,
     )
+
+
+@app.post("/api/daily-profile")
+def daily_profile(payload: PredictRequest):
+    day = pd.Timestamp(parse_target_time(payload.target_time)).normalize()
+    get_station_row(payload.station_id)
+    history = hourly_df[hourly_df["start_station_id"] == payload.station_id].set_index("hour")
+    hours = sorted(hourly_df["hour"].unique())
+    cutoff = pd.Timestamp(hours[int(len(hours)*0.8)])
+    if day < cutoff.normalize():
+        raise HTTPException(status_code=400, detail="Choose a test-period or later date for the daily profile.")
+    points = []
+    for h in range(24):
+        t = day + pd.Timedelta(hours=h)
+        if t < cutoff:
+            points.append({"hour": h, "predicted": None, "actual": None, "lag_source": None})
+            continue
+        result = predict_demand(PredictRequest(station_id=payload.station_id, target_time=t.isoformat()))
+        points.append({"hour": h, "predicted": result.predicted_trip_count,
+                       "actual": int(history.loc[t, "trip_count"]) if t in history.index else None,
+                       "lag_source": result.lag_source})
+    return {"date": day.date().isoformat(), "points": points}

@@ -1,3 +1,4 @@
+import Analytics from './Analytics.jsx'
 import {
   AlertTriangle,
   Bike,
@@ -12,12 +13,12 @@ function statusBadge(prediction) {
   if (!prediction) {
     return { label: 'Awaiting forecast', className: 'bg-slate-100 text-slate-600' }
   }
-  const risk = prediction.operational_risk
-  if (risk === 'SHORTAGE_RISK') {
-    return { label: 'Shortage risk', className: 'bg-red-100 text-red-700' }
+  const risk = prediction.risk_status
+  if (risk === 'HIGH_DEMAND') {
+    return { label: 'High demand', className: 'bg-red-100 text-red-700' }
   }
-  if (risk === 'OVERFLOW_RISK') {
-    return { label: 'Overflow risk', className: 'bg-amber-100 text-amber-800' }
+  if (risk === 'LOW_DEMAND') {
+    return { label: 'Low demand', className: 'bg-amber-100 text-amber-800' }
   }
   return { label: 'Normal', className: 'bg-emerald-100 text-emerald-700' }
 }
@@ -26,6 +27,7 @@ export default function Dashboard({
   stations,
   selectedStation,
   prediction,
+  predictions,
   targetTime,
   loading,
   error,
@@ -34,7 +36,7 @@ export default function Dashboard({
   onForecast,
 }) {
   const badge = statusBadge(prediction)
-  const accent = riskColor(prediction?.operational_risk)
+  const accent = riskColor(prediction?.risk_status)
 
   return (
     <aside className="flex h-full w-full max-w-md flex-col border-l border-slate-200 bg-white/95 shadow-xl backdrop-blur">
@@ -145,18 +147,19 @@ export default function Dashboard({
                   {prediction ? prediction.predicted_trip_count.toFixed(1) : '—'}
                 </p>
                 <p className="text-xs text-slate-500">
-                  Lag 1h: {prediction ? prediction.lag_1h : '—'}
+                  Lag 1h: {prediction ? prediction.lag_1h.toFixed(2) : '—'}
                 </p>
+                {prediction && <p className="text-xs text-slate-500">{prediction.lag_source === 'observed' ? 'Observed lag' : 'Estimated historical lag'}</p>}
               </div>
               <div className="rounded-xl bg-slate-50 p-3">
                 <p className="flex items-center gap-1 text-xs uppercase tracking-wide text-slate-500">
-                  <AlertTriangle className="h-3.5 w-3.5" /> Risk status
+                  <AlertTriangle className="h-3.5 w-3.5" /> Demand level
                 </p>
                 <p className={`mt-2 inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${badge.className}`}>
-                  {prediction?.risk_status ?? badge.label}
+                  {badge.label}
                 </p>
                 <p className="mt-2 text-xs text-slate-500">
-                  {prediction?.operational_risk ?? 'Select a time and run forecast'}
+                  {prediction ? 'Inventory is not measured' : 'Select a time and run forecast'}
                 </p>
               </div>
             </div>
@@ -164,13 +167,14 @@ export default function Dashboard({
             <div className="rounded-xl border border-sky-100 bg-sky-50 p-4">
               <p className="flex items-center gap-2 text-sm font-semibold text-sky-900">
                 <Navigation className="h-4 w-4" />
-                Rebalancing action
+                Rebalancing guidance
               </p>
               <p className="mt-2 text-sm leading-6 text-sky-950">
                 {prediction?.rebalancing_suggestion ??
                   'Run a forecast to get a station-specific rebalancing suggestion.'}
               </p>
             </div>
+            <Analytics predictions={predictions} prediction={prediction} stationCount={stations.length} onStationChange={onStationChange} />
           </div>
         )}
       </div>
@@ -178,10 +182,10 @@ export default function Dashboard({
       <footer className="space-y-2 border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
         <div className="flex items-center gap-3">
           <span className="flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-full bg-red-600" /> Shortage
+            <span className="h-2.5 w-2.5 rounded-full bg-red-600" /> High demand
           </span>
           <span className="flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-full bg-amber-500" /> Overflow
+            <span className="h-2.5 w-2.5 rounded-full bg-amber-500" /> Low demand
           </span>
           <span className="flex items-center gap-1">
             <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" /> Normal

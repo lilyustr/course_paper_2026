@@ -11,6 +11,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import joblib
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
@@ -131,7 +134,43 @@ def train_and_evaluate_all(
     model_path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(rf_pipeline, model_path)
 
+    save_results(train_df, test_df, rf_pipeline, all_metrics, y_pred_hist, y_pred_naive, y_pred_lr, y_pred_rf, model_path.parent.parent / "results")
     return rf_pipeline, all_metrics, train_df, test_df
+
+
+def save_results(train_df, test_df, model, metrics, hist, naive, lr, rf, output):
+    output.mkdir(parents=True, exist_ok=True)
+    predictions = test_df[[STATION_COLUMN, "start_station_name", TIME_COLUMN, TARGET_COLUMN]].copy()
+    predictions = predictions.rename(columns={TARGET_COLUMN: "actual"})
+    for name, values in [("historical_average", hist), ("naive_lag", naive), ("linear_regression", lr), ("random_forest", rf)]:
+        predictions[name] = values
+    predictions.to_csv(output / "test_predictions.csv", index=False)
+    pd.DataFrame(metrics).T.to_csv(output / "metrics.csv", index_label="model")
+    # Choose the busiest station using training data only.
+    station = train_df.groupby(STATION_COLUMN)[TARGET_COLUMN].sum().idxmax()
+    start = test_df[TIME_COLUMN].min()
+    end = start + pd.Timedelta(hours=48)
+    subset = predictions[(predictions[STATION_COLUMN] == station) & (predictions[TIME_COLUMN] < end)].sort_values(TIME_COLUMN)
+    network = predictions.groupby(TIME_COLUMN)[["actual", "random_forest"]].sum().reset_index()
+    def plot_demand(frame, title, filename):
+        fig, ax = plt.subplots(figsize=(11, 4.5))
+        ax.plot(frame[TIME_COLUMN], frame["actual"], label="Фактичний попит", linewidth=1.5)
+        ax.plot(frame[TIME_COLUMN], frame["random_forest"], label="Прогноз Random Forest", linewidth=1.5, linestyle="--")
+        ax.set(title=title, xlabel="Дата та час", ylabel="Кількість поїздок за годину")
+        ax.legend(); ax.grid(alpha=.25); fig.autofmt_xdate(); fig.tight_layout()
+        fig.savefig(output / filename, dpi=300); plt.close(fig)
+    plot_demand(subset, f"Станція {subset['start_station_name'].iloc[0]} ({station}) — перші 48 годин тесту", "station_forecast.png")
+    plot_demand(network, "Сумарний попит досліджуваних станцій — тестова вибірка", "network_forecast.png")
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    pd.DataFrame(metrics).T[["MAE", "RMSE"]].plot.bar(ax=ax, rot=15)
+    ax.set_ylabel("Поїздок за годину"); ax.grid(axis="y", alpha=.25); fig.tight_layout()
+    fig.savefig(output / "model_comparison.png", dpi=300); plt.close(fig)
+    fig, ax = plt.subplots(figsize=(8, 4))
+    pd.Series(model.named_steps["regressor"].feature_importances_, index=FEATURE_COLUMNS).sort_values().plot.barh(ax=ax)
+    ax.set_xlabel("Важливість ознаки (MDI)"); fig.tight_layout()
+    fig.savefig(output / "feature_importance.png", dpi=300); plt.close(fig)
+    print(f"Results saved to: {output}")
+    print(f"Selected station: {station} — {subset['start_station_name'].iloc[0]}")
 
 
 if __name__ == "__main__":

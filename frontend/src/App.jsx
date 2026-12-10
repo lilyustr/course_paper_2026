@@ -3,7 +3,7 @@ import { fetchStations, predictMany } from './api.js'
 import Dashboard from './components/Dashboard.jsx'
 import StationMap from './components/Map.jsx'
 
-const DEFAULT_TIME = '2026-09-15T08:00'
+const DEFAULT_TIME = '2026-09-25T08:00'
 
 export default function App() {
   const [stations, setStations] = useState([])
@@ -83,7 +83,7 @@ export default function App() {
         />
         {loading ? (
           <div className="pointer-events-none absolute left-4 top-4 rounded-lg bg-white/90 px-3 py-2 text-sm font-medium text-slate-700 shadow">
-            Updating station risk colors…
+            Updating station demand colors…
           </div>
         ) : null}
       </main>
@@ -91,6 +91,7 @@ export default function App() {
         stations={stations}
         selectedStation={selectedStation}
         prediction={selectedPrediction}
+        predictions={predictions}
         targetTime={targetTime}
         loading={loading}
         error={error}

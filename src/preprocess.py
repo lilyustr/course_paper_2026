@@ -1,114 +1,50 @@
-"""
-Preprocess Citi Bike trip data into hourly station-level demand.
-
-Reads the raw Jersey City trip CSV, aggregates trips to one row per
-station-hour, engineers calendar and lag features, and writes
-``data/processed_hourly.csv``.
-"""
-
-from __future__ import annotations
-
 from pathlib import Path
-
 import pandas as pd
 
-# Project root: parent of ``src/``.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-RAW_CSV_PATH = PROJECT_ROOT / "data" / "JC-202609-citibike-tripdata.csv"
-OUTPUT_CSV_PATH = PROJECT_ROOT / "data" / "processed_hourly.csv"
-
-REQUIRED_COLUMNS = [
-    "started_at",
-    "start_station_id",
-    "start_station_name",
-    "start_lat",
-    "start_lng",
-]
+RAW_CSV_PATH = PROJECT_ROOT / 'data' / 'JC-202609-citibike-tripdata.csv'
+OUTPUT_CSV_PATH = PROJECT_ROOT / 'data' / 'processed_hourly.csv'
+REQUIRED_COLUMNS = ['started_at', 'start_station_id', 'start_station_name', 'start_lat', 'start_lng']
 
 
-def load_raw_trips(path: Path) -> pd.DataFrame:
-    """Load the raw Citi Bike trip file and keep columns needed for aggregation."""
-    df = pd.read_csv(path, usecols=REQUIRED_COLUMNS)
-    return df
-
-
-def clean_trips(df: pd.DataFrame) -> pd.DataFrame:
-    """Parse timestamps and drop trips with missing station identity or coordinates."""
-    df = df.copy()
-    df["started_at"] = pd.to_datetime(df["started_at"], errors="coerce")
-    df = df.dropna(subset=["started_at", "start_station_id", "start_lat", "start_lng"])
-    return df
-
-
-def aggregate_hourly(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Count trips per station per hour.
-
-    ``started_at`` is floored to the hour. Latitude and longitude are averaged
-    within each station-hour so GPS jitter does not split a station into
-    multiple groups, while still producing spatial columns for mapping.
-    """
-    df = df.copy()
-    df["hour"] = df["started_at"].dt.floor("h")
-
-    hourly = (
-        df.groupby(["start_station_id", "start_station_name", "hour"], as_index=False)
-        .agg(
-            start_lat=("start_lat", "mean"),
-            start_lng=("start_lng", "mean"),
-            trip_count=("started_at", "size"),
-        )
+def preprocess(raw_path=RAW_CSV_PATH, output_path=OUTPUT_CSV_PATH):
+    trips = pd.read_csv(raw_path, usecols=REQUIRED_COLUMNS, dtype={'start_station_id': str})
+    trips['started_at'] = pd.to_datetime(trips['started_at'], errors='coerce')
+    trips = trips.dropna(subset=REQUIRED_COLUMNS).copy()
+    trips['hour'] = trips['started_at'].dt.floor('h')
+    hours = pd.date_range(trips['hour'].min(), trips['hour'].max(), freq='h')
+    # Split after dropping the first hour (unknown lag), as in train_model.py.
+    usable_hours = hours[1:]
+    cutoff = usable_hours[int(len(usable_hours) * 0.8)]
+    history = trips[trips['hour'] < cutoff]
+    stations = history.groupby('start_station_id').agg(
+        start_station_name=('start_station_name', lambda s: s.mode().iloc[0]),
+        start_lat=('start_lat', 'mean'),
+        start_lng=('start_lng', 'mean'),
     )
-    return hourly
-
-
-def add_time_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Add calendar features derived from the hourly timestamp."""
-    df = df.copy()
-    df["hour_of_day"] = df["hour"].dt.hour
-    df["day_of_week"] = df["hour"].dt.dayofweek
-    df["is_weekend"] = (df["day_of_week"] >= 5).astype(int)
-    return df
-
-
-def add_lag_features(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Add ``lag_1h``: trip count at the same station one hour earlier.
-
-    Rows with no matching previous hour (first hour of a station, or a gap
-    with zero demand) are filled with 0.
-    """
-    df = df.copy()
-
-    lag = df[["start_station_id", "hour", "trip_count"]].rename(
-        columns={"trip_count": "lag_1h"}
-    )
-    lag["hour"] = lag["hour"] + pd.Timedelta(hours=1)
-
-    df = df.merge(lag, on=["start_station_id", "hour"], how="left")
-    df["lag_1h"] = df["lag_1h"].fillna(0).astype(int)
-    return df
-
-
-def preprocess(
-    raw_path: Path = RAW_CSV_PATH,
-    output_path: Path = OUTPUT_CSV_PATH,
-) -> pd.DataFrame:
-    """Run the full pipeline and persist the hourly feature table."""
-    trips = load_raw_trips(raw_path)
-    trips = clean_trips(trips)
-    hourly = aggregate_hourly(trips)
-    hourly = add_time_features(hourly)
-    hourly = add_lag_features(hourly)
-
-    hourly = hourly.sort_values(["start_station_id", "hour"]).reset_index(drop=True)
+    counts = trips.groupby(['start_station_id', 'hour']).size()
+    grid = pd.MultiIndex.from_product([stations.index, hours], names=['start_station_id', 'hour'])
+    hourly = counts.reindex(grid, fill_value=0).rename('trip_count').reset_index()
+    hourly = hourly.merge(stations.reset_index(), on='start_station_id', validate='many_to_one')
+    hourly = hourly.sort_values(['start_station_id', 'hour'])
+    hourly['hour_of_day'] = hourly['hour'].dt.hour
+    hourly['day_of_week'] = hourly['hour'].dt.dayofweek
+    hourly['is_weekend'] = (hourly['day_of_week'] >= 5).astype(int)
+    hourly['lag_1h'] = hourly.groupby('start_station_id')['trip_count'].shift(1)
+    hourly = hourly.dropna(subset=['lag_1h']).copy()
+    hourly['lag_1h'] = hourly['lag_1h'].astype(int)
+    hourly = hourly.reset_index(drop=True)
+    assert not hourly.duplicated(['start_station_id', 'hour']).any()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     hourly.to_csv(output_path, index=False)
+    print(f'Stations: {len(stations)}')
+    print(f'Hours per station: {len(usable_hours)}')
+    print(f'Train/test cutoff: {cutoff}')
+    print(f'Shape: {hourly.shape}')
+    print(f'Zero-demand rows: {(hourly.trip_count == 0).sum()}')
+    print(f'Saved to: {output_path}')
     return hourly
 
 
-if __name__ == "__main__":
-    processed = preprocess()
-    print(f"Saved hourly dataset to: {OUTPUT_CSV_PATH}")
-    print(f"Shape: {processed.shape}")
-    print(processed.head())
+if __name__ == '__main__':
+    preprocess()
