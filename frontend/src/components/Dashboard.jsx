@@ -39,7 +39,7 @@ export default function Dashboard({
   const accent = riskColor(prediction?.risk_status)
 
   return (
-    <aside className="flex h-full w-full max-w-md flex-col border-l border-slate-200 bg-white/95 shadow-xl backdrop-blur">
+    <aside className="flex w-full flex-col border-slate-200 bg-white/95 shadow-xl backdrop-blur md:h-full md:max-w-md md:shrink-0 md:border-l">
       <header className="border-b border-slate-100 px-5 py-4">
         <p className="text-xs font-semibold uppercase tracking-[0.18em] text-sky-700">
           Decision support

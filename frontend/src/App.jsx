@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { fetchStations, predictMany } from './api.js'
+import { fetchStations, predictMany, API_BASE } from './api.js'
 import Dashboard from './components/Dashboard.jsx'
 import StationMap from './components/Map.jsx'
 
@@ -55,7 +55,7 @@ export default function App() {
       } catch {
         if (!cancelled) {
           setError(
-            'Could not load stations from http://127.0.0.1:8000/api/stations. Start the FastAPI backend first.',
+            'Could not load stations from ${API_BASE}/api/stations. Start the FastAPI backend first.',
           )
         }
       }
@@ -73,8 +73,8 @@ export default function App() {
   }, [stations])
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-100 text-slate-900">
-      <main className="relative h-full min-w-0 flex-1">
+    <div className="flex min-h-screen flex-col bg-slate-100 text-slate-900 md:h-screen md:flex-row md:overflow-hidden">
+      <main className="relative h-[45dvh] min-h-[280px] w-full shrink-0 md:h-full md:min-h-0 md:min-w-0 md:flex-1">
         <StationMap
           stations={stations}
           predictions={predictions}
